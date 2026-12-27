@@ -1,27 +1,50 @@
 <script setup lang="ts">
 import { Step } from "~/types/check";
 import type { SourceOrigin } from "~/stores/receiptScan";
+import type { Item } from "~/types/check";
+import CheckDetailsDrawer from "./check-details-drawer.vue";
+import FeesDrawer from "./fees-drawer.vue";
+import ItemEditorDrawer from "./item-editor-drawer.vue";
+import ScanOptionsSheet from "./scan-options-sheet.vue";
+
+const props = defineProps<{
+  detailsOpen: boolean;
+}>();
+
+const emit = defineEmits<{
+  closeDetails: [];
+}>();
 
 const draft = useDraftStore();
 const flow = useSplitFlow();
 const scanStore = useReceiptScanStore();
+const toast = useToast();
 
-onMounted(() => {
-  if (draft.itemCount === 0) {
-    draft.addItem();
-  }
-  // Probe camera permission so the "Camera access blocked" banner can
-  // surface immediately on mount if the user previously denied it.
-  void refreshCameraPermission();
-  try {
-    privacyAck.value = localStorage.getItem(PRIVACY_ACK_KEY) === "1";
-  } catch {
-    // Storage can be unavailable in private modes; prompt again.
-  }
-});
+type ActiveDrawer =
+  | { type: "fees" }
+  | { type: "item-editor"; itemId: string | null };
+
+const activeDrawer = ref<ActiveDrawer | null>(null);
+const scanSheetOpen = ref(false);
 
 const items = computed(() => draft.draft?.items ?? []);
 const itemCount = computed(() => draft.itemCount);
+const currencySymbol = computed(() => draft.draft?.currencySymbol ?? "$");
+
+const feesOpen = computed(() => activeDrawer.value?.type === "fees");
+
+function isEditingItem(id: string): boolean {
+  return (
+    activeDrawer.value?.type === "item-editor" &&
+    activeDrawer.value.itemId === id
+  );
+}
+
+const newItemOpen = computed(
+  () =>
+    activeDrawer.value?.type === "item-editor" &&
+    activeDrawer.value.itemId === null
+);
 
 const canContinue = computed(() => {
   if (itemCount.value === 0) return false;
@@ -30,64 +53,53 @@ const canContinue = computed(() => {
   );
 });
 
-const fees = computed(() => draft.draft?.fees ?? []);
-
-function updateFeeLabel(id: string, value: string) {
-  draft.updateFee(id, { label: value });
-}
-
-function updateFeeAmount(id: string, value: number | null) {
-  draft.updateFee(id, { amount: value ?? 0 });
-}
-
-function addFee() {
-  draft.addFee("", 0);
-}
-
-function removeFee(id: string) {
-  draft.removeFee(id);
-}
-
-const currencySymbol = computed<string>({
-  get: () => draft.draft?.currencySymbol ?? "$",
-  set: (value) => {
-    draft.setCurrencySymbol(value);
-  },
-});
-
-const currencySymbolItems = CURRENCY_SYMBOLS.map((s) => ({
-  label: s,
-  value: s,
-}));
-
-const decimals = computed(() =>
-  currencySymbol.value === "¥" || currencySymbol.value === "¢" ? 0 : 2
+const runningTotal = computed(
+  () =>
+    items.value.reduce((sum, item) => sum + item.amount, 0) + draft.feesTotal
 );
 
-function updateLabel(id: string, value: string) {
-  draft.updateItem(id, { label: value });
-}
-
-function updateAmount(id: string, value: number | null) {
-  draft.updateItem(id, { amount: value ?? 0 });
-}
-
-function addItem() {
-  draft.addItem();
-}
-
-function removeItem(id: string) {
-  draft.removeItem(id);
-}
-
-const itemsSubtotal = computed(() =>
-  items.value.reduce((sum, item) => sum + item.amount, 0)
+watch(
+  () => props.detailsOpen,
+  (open) => {
+    if (open) activeDrawer.value = null;
+  }
 );
 
-const runningTotal = computed(() => itemsSubtotal.value + draft.feesTotal);
+function closeDrawer() {
+  activeDrawer.value = null;
+}
 
-function onBack() {
-  flow.gotoStep(Step.Guests);
+function toggleFees() {
+  if (feesOpen.value) {
+    activeDrawer.value = null;
+    return;
+  }
+  if (props.detailsOpen) emit("closeDetails");
+  activeDrawer.value = { type: "fees" };
+}
+
+function toggleItemEditor(id: string) {
+  if (isEditingItem(id)) {
+    activeDrawer.value = null;
+    return;
+  }
+  if (props.detailsOpen) emit("closeDetails");
+  activeDrawer.value = { type: "item-editor", itemId: id };
+}
+
+function toggleNewItem() {
+  if (newItemOpen.value) {
+    activeDrawer.value = null;
+    return;
+  }
+  if (props.detailsOpen) emit("closeDetails");
+  activeDrawer.value = { type: "item-editor", itemId: null };
+}
+
+function onItemDeleted(item: Item) {
+  draft.removeItem(item.id);
+  if (isEditingItem(item.id)) activeDrawer.value = null;
+  toast.add({ title: "Item deleted" });
 }
 
 function onContinue() {
@@ -117,6 +129,7 @@ const pendingScanBlob = ref<Blob | null>(null);
  * the banner clear without reloading the page.
  */
 const cameraBlocked = ref(false);
+const cameraAvailable = ref(true);
 
 async function refreshCameraPermission() {
   try {
@@ -136,6 +149,39 @@ async function refreshCameraPermission() {
     // surface the banner.
   }
 }
+
+async function refreshCameraCapability() {
+  if (typeof navigator === "undefined") return;
+  const media = navigator.mediaDevices;
+  if (!media || typeof media.getUserMedia !== "function") {
+    cameraAvailable.value = false;
+    return;
+  }
+  if (typeof media.enumerateDevices !== "function") return;
+  try {
+    const devices = await media.enumerateDevices();
+    // Some browsers return an empty list before camera permission is
+    // granted; treat that as unknown rather than hiding the option.
+    if (devices.length === 0) return;
+    cameraAvailable.value = devices.some(
+      (device) => device.kind === "videoinput"
+    );
+  } catch {
+    // Leave the option available when probing fails.
+  }
+}
+
+onMounted(() => {
+  // Probe camera permission so the "Camera access blocked" banner can
+  // surface immediately on mount if the user previously denied it.
+  void refreshCameraPermission();
+  void refreshCameraCapability();
+  try {
+    privacyAck.value = localStorage.getItem(PRIVACY_ACK_KEY) === "1";
+  } catch {
+    // Storage can be unavailable in private modes; prompt again.
+  }
+});
 
 /**
  * Single source of truth for the post-scan notice. Only one notice is ever
@@ -159,6 +205,12 @@ const {
   deviceSupported,
 } = scanner;
 
+const isScanning = computed(() =>
+  ["preparing", "uploading", "downloading", "reading"].includes(
+    scanStatus.value
+  )
+);
+
 const scanStatusLabel = computed(() => {
   if (scanStatus.value === "preparing") return "Preparing scanner…";
   if (scanStatus.value === "uploading")
@@ -174,32 +226,11 @@ const scanStatusLabel = computed(() => {
   return "";
 });
 
-const scanMenuItems = computed(() => [
-  {
-    label: "Take photo",
-    icon: "i-lucide-camera",
-    onSelect: () => openPhotoPicker(),
-  },
-  {
-    label: "Choose from library",
-    icon: "i-lucide-image",
-    onSelect: () => openLibraryPicker(),
-  },
-  { type: "separator" as const },
-  {
-    label:
-      deviceSupported.value === false
-        ? "Scan without uploading (unsupported)"
-        : "Scan without uploading",
-    icon: "i-lucide-smartphone",
-    type: "checkbox" as const,
-    checked: onDeviceOnly.value,
-    disabled: deviceSupported.value === false,
-    onUpdateChecked: (checked: boolean) => {
-      onDeviceOnly.value = checked;
-    },
-  },
-]);
+function openScanSheet() {
+  activeDrawer.value = null;
+  if (props.detailsOpen) emit("closeDetails");
+  scanSheetOpen.value = true;
+}
 
 function openPhotoPicker() {
   // Re-check permission so the banner updates if the user unblocked since
@@ -213,6 +244,18 @@ function openLibraryPicker() {
   libraryInput.value?.click();
 }
 
+function onTakePhoto() {
+  // Close the sheet and trigger the picker synchronously in the original
+  // click gesture so iOS/Android open the OS picker reliably.
+  scanSheetOpen.value = false;
+  openPhotoPicker();
+}
+
+function onChooseLibrary() {
+  scanSheetOpen.value = false;
+  openLibraryPicker();
+}
+
 function dismissCameraBanner() {
   cameraBlocked.value = false;
 }
@@ -222,29 +265,24 @@ function dismissNotice() {
 }
 
 /**
- * Focus the first item input with an empty label or amount so the user can
- * keep typing without hunting. Used by the "Enter manually" affordance on
- * error notices.
+ * Focus the first incomplete item so the user can keep typing without
+ * hunting. Used by the "Enter manually" affordance on error notices.
  */
-function focusFirstEmptyItem() {
-  for (const item of items.value) {
-    if (item.label.trim() === "" || item.amount <= 0) {
-      const el = document.querySelector<HTMLInputElement>(
-        `[data-item-id="${item.id}"] input`
-      );
-      if (el) {
-        el.focus();
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
-      }
-    }
-  }
-  // Fallback: focus the first item input we can find.
-  const first = document.querySelector<HTMLInputElement>(
-    "[data-item-id] input"
+async function focusFirstEmptyItem() {
+  const target = items.value.find(
+    (item) => item.label.trim() === "" || item.amount <= 0
   );
-  first?.focus();
-  first?.scrollIntoView({ behavior: "smooth", block: "center" });
+  if (props.detailsOpen) emit("closeDetails");
+  activeDrawer.value = {
+    type: "item-editor",
+    itemId: target ? target.id : null,
+  };
+  await nextTick();
+  const input = document.querySelector<HTMLInputElement>(
+    "[data-item-editor] input"
+  );
+  input?.focus();
+  input?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 async function onFileSelected(event: Event) {
@@ -394,154 +432,128 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div>
-    <UPageHeader
-      title="Enter the check"
-      description="Add line items from the receipt."
-    />
+  <div class="step-screen">
+    <main class="app-scroll">
+      <AppDrawer
+        v-if="props.detailsOpen"
+        standalone
+        label="Check details"
+        @close="emit('closeDetails')"
+      >
+        <CheckDetailsDrawer @done="emit('closeDetails')" />
+      </AppDrawer>
 
-    <UCard class="mt-6">
-      <template #header>
-        <h2 class="text-lg font-semibold">Items</h2>
-      </template>
-
-      <div class="flex flex-col gap-6">
-        <!-- Two hidden file inputs: capture (camera) and non-capture
-             (library). The single button below opens a UDropdownMenu
-             that triggers whichever one the user picks. iOS forces one
-             or the other at the OS level; Android shows both options. -->
-        <input
-          ref="photoInput"
-          type="file"
-          accept="image/*"
-          capture="environment"
-          class="hidden"
-          @change="onFileSelected"
-        />
-        <input
-          ref="libraryInput"
-          type="file"
-          accept="image/*"
-          class="hidden"
-          @change="onFileSelected"
-        />
-
-        <UAlert
-          v-if="cameraBlocked"
-          color="warning"
-          variant="soft"
-          icon="i-lucide-shield-alert"
-          title="Camera access blocked"
-          description="You can still pick a photo from your library."
-          close
-          role="alert"
-          aria-live="assertive"
-          @update:open="(open: boolean) => { if (!open) dismissCameraBanner(); }"
-        >
-          <template #actions>
-            <UButton
-              label="Pick file"
-              color="warning"
-              variant="outline"
-              size="xs"
-              @click="openLibraryPicker"
-            />
-          </template>
-        </UAlert>
-
-        <UDropdownMenu
-          :items="scanMenuItems"
-          :ui="{ content: 'min-w-[14rem]' }"
-        >
-          <UButton
-            icon="i-lucide-camera"
-            variant="soft"
-            color="primary"
-            block
-            class="min-h-[44px] justify-between"
-            trailing-icon="i-lucide-chevron-down"
-            aria-label="Scan receipt"
-            label="Scan receipt"
+      <div
+        v-if="cameraBlocked"
+        class="scan-panel warning"
+        role="alert"
+        aria-live="assertive"
+      >
+        <span class="scan-panel-icon">
+          <UIcon
+            name="i-lucide-shield-alert"
+            class="size-5"
+            aria-hidden="true"
           />
-        </UDropdownMenu>
-
-        <div
-          v-if="itemCount === 0"
-          class="text-center text-sm text-neutral-500"
-        >
-          <p>Scan a receipt to fill in items automatically.</p>
-        </div>
-
-        <div
-          v-if="scanPreviewUrl"
-          class="flex flex-col items-center gap-3 rounded-md border border-neutral-200 p-4 dark:border-neutral-800"
-          role="status"
-          aria-live="polite"
-        >
-          <img
-            :src="scanPreviewUrl"
-            alt="Selected receipt"
-            class="max-h-40 rounded"
-          />
-          <div
-            v-if="scanStatus !== 'idle'"
-            class="flex w-full flex-col items-center gap-2 text-sm text-neutral-500"
-          >
-            <div class="flex items-center gap-2">
-              <UIcon
-                v-if="scanStatus === 'done'"
-                name="i-lucide-check"
-                class="h-5 w-5 text-green-500"
-                aria-hidden="true"
-              />
-              <span
-                v-else
-                class="h-4 w-4 animate-spin rounded-full border-2 border-neutral-300 border-t-primary"
-                aria-hidden="true"
-              />
-              <span>{{ scanStatusLabel }}</span>
-            </div>
+        </span>
+        <div class="scan-panel-body">
+          <div class="scan-panel-title">Camera access blocked</div>
+          <div class="scan-panel-sub">
+            You can still pick a photo from your library.
           </div>
         </div>
-
-        <!-- Post-scan notices: exactly one is rendered at a time. The
-             discriminator rules are enforced in the ScanNotice type:
-             low-confidence strictly supersedes success, errors replace
-             success entirely. See .plans/receipt-ocr/ux.md. -->
-        <UAlert
-          v-if="scanNotice?.kind === 'success'"
-          color="primary"
-          variant="soft"
-          icon="i-lucide-scan-line"
-          title="Items added from your receipt"
-          :description="
-            scanFellBack
-              ? `Couldn't reach the server — scanned on this device. Double-check the entries.`
-              : `Double-check the entries — Scanning isn't perfect.`
-          "
-          close
-          role="status"
-          aria-live="polite"
-          @update:open="(open: boolean) => { if (!open) dismissNotice(); }"
-        />
-
-        <UAlert
-          v-else-if="scanNotice?.kind === 'low-confidence'"
-          color="warning"
-          variant="soft"
-          icon="i-lucide-triangle-alert"
-          title="Some values may be off — edit if needed"
-          close
-          role="alert"
-          aria-live="assertive"
-          @update:open="(open: boolean) => { if (!open) dismissNotice(); }"
+        <button
+          type="button"
+          class="panel-close"
+          aria-label="Dismiss camera warning"
+          @click="dismissCameraBanner"
         >
-          <template #description>
+          <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        v-if="isScanning"
+        class="scan-panel"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="scan-panel-icon">
+          <span class="spinner" aria-hidden="true" />
+        </span>
+        <div class="scan-panel-body">
+          <div class="scan-panel-title">{{ scanStatusLabel }}</div>
+        </div>
+      </div>
+
+      <div
+        v-else-if="scanNotice?.kind === 'success'"
+        class="scan-panel"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="scan-panel-icon">
+          <img
+            v-if="scanPreviewUrl"
+            :src="scanPreviewUrl"
+            alt="Scanned receipt"
+            class="scan-thumb"
+          />
+          <UIcon
+            v-else
+            name="i-lucide-check"
+            class="size-5"
+            aria-hidden="true"
+          />
+        </span>
+        <div class="scan-panel-body">
+          <div class="scan-panel-title">Items added from your receipt</div>
+          <div class="scan-panel-sub">
+            {{
+              scanFellBack
+                ? "Couldn't reach the server — scanned on this device. Double-check the entries."
+                : "Double-check the entries — Scanning isn't perfect."
+            }}
+          </div>
+          <div v-if="draft.canUndoScan" class="scan-panel-actions">
+            <button type="button" class="panel-action" @click="undoScan">
+              Undo scan
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="panel-close"
+          aria-label="Dismiss scan result"
+          @click="dismissNotice"
+        >
+          <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div
+        v-else-if="scanNotice?.kind === 'low-confidence'"
+        class="scan-panel warning"
+        role="alert"
+        aria-live="assertive"
+      >
+        <span class="scan-panel-icon">
+          <UIcon
+            name="i-lucide-triangle-alert"
+            class="size-5"
+            aria-hidden="true"
+          />
+        </span>
+        <div class="scan-panel-body">
+          <div class="scan-panel-title">
+            Some values may be off — edit if needed
+          </div>
+          <div class="scan-panel-copy">
             <p v-if="scanFellBack">
               Couldn't reach the server — scanned on this device.
             </p>
             <p>Scanning isn't perfect. For a better result next time:</p>
-            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm">
+            <ul>
               <li>Use good, even lighting — avoid shadows on the receipt.</li>
               <li>
                 Hold the receipt upright and flat so the text isn't skewed.
@@ -550,7 +562,7 @@ onBeforeUnmount(() => {
                 Or
                 <button
                   type="button"
-                  class="text-primary underline-offset-2 hover:underline"
+                  class="inline-link"
                   @click="focusFirstEmptyItem"
                 >
                   enter items manually
@@ -558,263 +570,277 @@ onBeforeUnmount(() => {
                 below.
               </li>
             </ul>
-          </template>
-        </UAlert>
-
-        <UAlert
-          v-else-if="scanNotice?.kind === 'error'"
-          color="error"
-          variant="soft"
-          icon="i-lucide-circle-alert"
-          :description="scanNotice.message"
-          close
-          role="alert"
-          aria-live="assertive"
-          @update:open="(open: boolean) => { if (!open) dismissNotice(); }"
-        >
-          <template #actions>
-            <UButton
-              label="Try again"
-              color="error"
-              variant="outline"
-              size="xs"
-              @click="openLibraryPicker"
-            />
-            <UButton
-              label="Enter manually"
-              color="error"
-              variant="ghost"
-              size="xs"
-              @click="focusFirstEmptyItem"
-            />
-          </template>
-        </UAlert>
-
-        <div
-          v-if="itemCount === 0"
-          class="flex flex-col items-center gap-4 py-8 text-center"
-        >
-          <p class="text-neutral-500">
-            No items yet. Add the first item from the receipt.
-          </p>
-          <UButton
-            icon="i-lucide-plus"
-            label="Add item"
-            block
-            @click="addItem"
-          />
-        </div>
-
-        <div v-else class="flex flex-col gap-4">
-          <div
-            v-for="(item, index) in items"
-            :key="item.id"
-            v-motion
-            :data-item-id="item.id"
-            :initial="{ opacity: 0, y: 12 }"
-            :enter="{
-              opacity: 1,
-              y: 0,
-              transition: { duration: 250, delay: index * 40 },
-            }"
-            class="grid grid-cols-[1fr_auto] my-3 items-center gap-3 sm:grid-cols-[3fr_1fr_auto] sm:items-center"
-          >
-            <div class="flex flex-col gap-3 sm:contents">
-              <UInput
-                :model-value="item.label"
-                placeholder="Item name"
-                class="w-full"
-                @update:model-value="updateLabel(item.id, $event as string)"
-              />
-
-              <CurrencyInput
-                :model-value="item.amount"
-                :decimals="decimals"
-                placeholder="0.00"
-                class="w-full"
-                @update:model-value="updateAmount(item.id, $event as number)"
-              />
-            </div>
-
-            <UButton
-              icon="i-lucide-trash"
-              variant="ghost"
-              color="error"
-              size="sm"
-              class="min-h-[44px] min-w-[44px] self-center justify-center"
-              @click="removeItem(item.id)"
-            />
+          </div>
+          <div v-if="draft.canUndoScan" class="scan-panel-actions">
+            <button type="button" class="panel-action" @click="undoScan">
+              Undo scan
+            </button>
           </div>
         </div>
-
-        <UButton
-          v-if="itemCount > 0"
-          icon="i-lucide-plus"
-          label="Add item"
-          variant="outline"
-          block
-          @click="addItem"
-        />
+        <button
+          type="button"
+          class="panel-close"
+          aria-label="Dismiss scan warning"
+          @click="dismissNotice"
+        >
+          <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
+        </button>
       </div>
 
-      <template #footer>
-        <div class="flex flex-col gap-4">
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <span class="text-sm font-medium">Fees</span>
-              <UButton
-                icon="i-lucide-plus"
-                label="Add fee"
-                variant="ghost"
-                size="xs"
-                class="min-h-[32px]"
-                @click="addFee"
-              />
-            </div>
-            <div v-if="fees.length === 0" class="text-sm text-neutral-500">
-              No fees yet.
-            </div>
-            <div v-else class="flex flex-col gap-3">
-              <div
-                v-for="fee in fees"
-                :key="fee.id"
-                class="grid grid-cols-[1fr_auto_auto] items-center gap-2"
-              >
-                <UInput
-                  :model-value="fee.label"
-                  placeholder="Fee name (e.g. Tax, Tip)"
-                  aria-label="Fee name"
-                  class="w-full"
-                  @update:model-value="(v: string) => updateFeeLabel(fee.id, v)"
-                />
-                <CurrencyInput
-                  :model-value="fee.amount"
-                  :decimals="decimals"
-                  placeholder="0.00"
-                  aria-label="Fee amount"
-                  class="w-32"
-                  @update:model-value="(v: number | null) => updateFeeAmount(fee.id, v)"
-                />
-                <UButton
-                  icon="i-lucide-trash-2"
-                  color="neutral"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Remove fee"
-                  class="min-h-[44px] min-w-[44px]"
-                  @click="removeFee(fee.id)"
-                />
-              </div>
-            </div>
-          </div>
-
-          <UFormField label="Currency">
-            <UDropdownMenu
-              :items="
-                currencySymbolItems.map((item) => ({
-                  ...item,
-                  type: 'checkbox' as const,
-                  checked: currencySymbol === item.value,
-                  onUpdateChecked: (checked: boolean) => {
-                    if (checked) currencySymbol = item.value;
-                  },
-                }))
-              "
+      <div
+        v-else-if="scanNotice?.kind === 'error'"
+        class="scan-panel error"
+        role="alert"
+        aria-live="assertive"
+      >
+        <span class="scan-panel-icon">
+          <UIcon
+            name="i-lucide-circle-alert"
+            class="size-5"
+            aria-hidden="true"
+          />
+        </span>
+        <div class="scan-panel-body">
+          <div class="scan-panel-title">{{ scanNotice.message }}</div>
+          <div class="scan-panel-actions">
+            <button
+              type="button"
+              class="btn btn-secondary btn-compact"
+              @click="openLibraryPicker"
             >
-              <UButton
-                :label="currencySymbol"
-                color="neutral"
-                variant="outline"
-                block
-                class="min-h-[44px] justify-center text-lg font-semibold"
-              />
-            </UDropdownMenu>
-          </UFormField>
-
-          <div class="flex justify-end pt-2">
-            <UBadge
-              :label="`Total: ${formatCurrency(runningTotal, currencySymbol)}`"
-              color="primary"
-              variant="solid"
-              size="lg"
-              class="text-base"
-            />
+              Try again
+            </button>
+            <button
+              type="button"
+              class="panel-action"
+              @click="focusFirstEmptyItem"
+            >
+              Enter manually
+            </button>
+            <button
+              v-if="draft.canUndoScan"
+              type="button"
+              class="panel-action"
+              @click="undoScan"
+            >
+              Undo scan
+            </button>
           </div>
         </div>
-      </template>
-    </UCard>
+        <button
+          type="button"
+          class="panel-close"
+          aria-label="Dismiss scan error"
+          @click="dismissNotice"
+        >
+          <UIcon name="i-lucide-x" class="size-5" aria-hidden="true" />
+        </button>
+      </div>
 
-    <div class="mt-6 flex flex-col gap-3 sm:flex-row">
-      <UButton
-        label="Back"
-        variant="ghost"
-        size="lg"
-        block
-        class="sm:flex-1"
-        @click="onBack"
+      <input
+        ref="photoInput"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        class="hidden"
+        @change="onFileSelected"
       />
+      <input
+        ref="libraryInput"
+        type="file"
+        accept="image/*"
+        class="hidden"
+        @change="onFileSelected"
+      />
+
+      <div class="items-toolbar">
+        <button
+          type="button"
+          class="btn btn-soft btn-block"
+          @click="openScanSheet"
+        >
+          <UIcon name="i-lucide-scan" class="size-4" aria-hidden="true" />
+          Scan receipt
+        </button>
+      </div>
+
+      <TransitionGroup name="item-list" tag="div" class="list">
+        <EmptyState
+          v-if="itemCount === 0"
+          key="empty"
+          icon="i-lucide-receipt"
+          title="No items yet"
+          message="Scan a receipt or add the first item."
+        />
+        <div v-for="item in items" :key="item.id" class="item-group">
+          <div class="item-row">
+            <button
+              type="button"
+              class="row item-main"
+              data-drawer-trigger
+              :class="{ 'drawer-open': isEditingItem(item.id) }"
+              :aria-expanded="isEditingItem(item.id)"
+              @click="toggleItemEditor(item.id)"
+            >
+              <span class="row-main">
+                <span class="row-title">{{
+                  item.label || "Unnamed item"
+                }}</span>
+              </span>
+              <span class="amount">
+                {{ formatCurrency(item.amount, currencySymbol) }}
+              </span>
+              <span class="row-chev">
+                <UIcon
+                  :name="
+                    isEditingItem(item.id)
+                      ? 'i-lucide-chevron-down'
+                      : 'i-lucide-chevron-right'
+                  "
+                  class="size-5"
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+            <button
+              type="button"
+              class="iconbtn item-delete"
+              :aria-label="`Delete ${item.label || 'item'}`"
+              @click="onItemDeleted(item)"
+            >
+              <UIcon
+                name="i-lucide-trash-2"
+                class="size-4"
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+          <AppDrawer
+            v-if="isEditingItem(item.id)"
+            :key="`drawer-${item.id}`"
+            label="Edit item"
+            @close="closeDrawer"
+          >
+            <ItemEditorDrawer :item-id="item.id" @close="closeDrawer" />
+          </AppDrawer>
+        </div>
+      </TransitionGroup>
+
       <UButton
+        v-if="!newItemOpen"
+        class="btn btn-secondary btn-block add-item-btn"
+        icon="i-lucide-plus"
+        label="Add item"
+        @click="toggleNewItem"
+      />
+
+      <AppDrawer
+        v-if="newItemOpen"
+        standalone
+        label="Add item"
+        @close="closeDrawer"
+      >
+        <ItemEditorDrawer :item-id="null" @close="closeDrawer" />
+      </AppDrawer>
+
+      <div class="list">
+        <button
+          type="button"
+          class="row"
+          data-drawer-trigger
+          :class="{ 'drawer-open': feesOpen }"
+          :aria-expanded="feesOpen"
+          @click="toggleFees"
+        >
+          <span class="tile">
+            <UIcon name="i-lucide-receipt" class="size-5" aria-hidden="true" />
+          </span>
+          <span class="row-main">
+            <span class="row-title">Tax, tip &amp; currency</span>
+            <span class="row-sub">
+              {{ formatCurrency(draft.feesTotal, currencySymbol) }} in fees ·
+              Currency {{ currencySymbol }}
+            </span>
+          </span>
+          <span class="row-chev">
+            <UIcon
+              :name="
+                feesOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'
+              "
+              class="size-5"
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+        <AppDrawer v-if="feesOpen" label="Fees & currency" @close="closeDrawer">
+          <FeesDrawer @done="closeDrawer" />
+        </AppDrawer>
+      </div>
+    </main>
+
+    <ActionDock
+      :help="
+        itemCount > 0 && !canContinue
+          ? `Finish each item's name and price to continue.`
+          : undefined
+      "
+      summary-label="Total"
+      :summary-value="formatCurrency(runningTotal, currencySymbol)"
+    >
+      <UButton
+        class="btn btn-primary btn-block"
         label="Continue"
-        color="primary"
-        size="lg"
-        block
-        class="sm:flex-[2]"
         :disabled="!canContinue"
         @click="onContinue"
       />
-    </div>
-
-    <div v-if="draft.canUndoScan" class="mt-3 flex justify-end">
-      <UButton label="Undo scan" variant="link" size="sm" @click="undoScan" />
-    </div>
+    </ActionDock>
 
     <ReceiptCropperModal @scanned="onCroppedForScan" />
 
-    <UModal
-      v-model:open="privacyNoticeOpen"
+    <ScanOptionsSheet
+      v-model="scanSheetOpen"
+      v-model:on-device-only="onDeviceOnly"
+      :device-supported="deviceSupported"
+      :camera-blocked="cameraBlocked"
+      :camera-available="cameraAvailable"
+      @take-photo="onTakePhoto"
+      @choose-library="onChooseLibrary"
+    />
+
+    <AppSheet
+      v-model="privacyNoticeOpen"
+      title="Scan this receipt on our server?"
       :dismissible="false"
       :close="false"
-      :ui="{ content: 'sm:max-w-md' }"
     >
-      <template #content>
-        <div class="flex flex-col gap-4 p-6">
-          <h2 class="text-lg font-semibold">
-            Scan this receipt on our server?
-          </h2>
-          <p class="text-sm text-neutral-500">
-            Receipt photos are sent to our server and Google Gemini for
-            scanning. Images are not stored.
-          </p>
-          <p class="text-sm text-neutral-500">
-            You can scan without uploading instead — the photo never leaves your
-            phone.
-          </p>
-          <div class="mt-2 flex flex-col gap-2">
-            <UButton
-              label="Continue with server"
-              size="lg"
-              block
-              @click="continueWithServer"
-            />
-            <UButton
-              label="Scan without uploading"
-              color="neutral"
-              variant="soft"
-              size="lg"
-              block
-              @click="scanPendingOnDevice"
-            />
-            <UButton
-              label="Cancel"
-              color="neutral"
-              variant="ghost"
-              size="lg"
-              block
-              @click="cancelPendingScan"
-            />
-          </div>
-        </div>
+      <p class="sheet-copy">
+        Receipt photos are sent to our server and Google Gemini for scanning.
+        Images are not retained.
+      </p>
+      <p class="sheet-copy">
+        You can scan offline instead — the photo never leaves your phone.
+      </p>
+      <template #footer>
+        <UButton
+          class="btn btn-primary btn-block"
+          label="Continue with server"
+          @click="continueWithServer"
+        />
+        <button
+          type="button"
+          class="btn btn-soft btn-block"
+          @click="scanPendingOnDevice"
+        >
+          Scan offline
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-block"
+          @click="cancelPendingScan"
+        >
+          Cancel
+        </button>
       </template>
-    </UModal>
+    </AppSheet>
   </div>
 </template>

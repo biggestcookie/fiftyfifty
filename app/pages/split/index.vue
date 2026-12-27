@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import Breadcrumb from "~/pages/split/components/breadcrumb.vue";
 import Guests from "~/pages/split/components/guests.vue";
 import Items from "~/pages/split/components/items.vue";
 import Receipt from "~/pages/split/components/receipt.vue";
@@ -7,22 +6,135 @@ import { Step } from "~/types/check";
 
 const draft = useDraftStore();
 const flow = useSplitFlow();
+const router = useRouter();
+const toast = useToast();
+const startNewRequested = useState<boolean>("split-start-new", () => false);
 
-onMounted(() => {
-  if (!draft.isActive) {
-    flow.start();
-  }
+if (startNewRequested.value) {
+  startNewRequested.value = false;
+  flow.start();
+} else if (!draft.isActive) {
+  flow.start();
+}
+
+const detailsOpen = ref(false);
+const savingOnBack = ref(false);
+
+const currentStep = computed(() => draft.draft?.currentStep ?? Step.Guests);
+const displayedStep = ref(currentStep.value);
+const headerStep = ref(currentStep.value);
+
+watch(currentStep, (step) => {
+  displayedStep.value = step;
 });
+
+function onStepAfterLeave() {
+  headerStep.value = displayedStep.value;
+}
+
+const stepInfo = computed(() => {
+  if (headerStep.value === Step.Items) {
+    return { title: "Items", number: 2 };
+  }
+  if (headerStep.value === Step.Receipt) {
+    return { title: "Assign", number: 3 };
+  }
+  return { title: "Guests", number: 1 };
+});
+
+watch(currentStep, () => {
+  detailsOpen.value = false;
+});
+
+function toggleDetails() {
+  detailsOpen.value = !detailsOpen.value;
+}
+
+function closeDetails() {
+  detailsOpen.value = false;
+}
+
+function draftIsCompletable(): boolean {
+  const current = draft.draft;
+  if (!current) return false;
+  if (draft.guestCount === 0 || draft.itemCount === 0) return false;
+  return current.items.every(
+    (item) =>
+      item.label.trim().length > 0 &&
+      item.amount > 0 &&
+      item.guestIds.length > 0
+  );
+}
+
+async function onBack() {
+  detailsOpen.value = false;
+  if (draft.editingCheckId) {
+    if (savingOnBack.value) return;
+    savingOnBack.value = true;
+    try {
+      if (!draftIsCompletable()) {
+        toast.add({
+          title: "Finish the check before saving.",
+          color: "warning",
+        });
+        return;
+      }
+      await flow.finalize();
+    } finally {
+      savingOnBack.value = false;
+    }
+    return;
+  }
+  if (currentStep.value === Step.Guests) {
+    router.push("/");
+    return;
+  }
+  flow.gotoStep(currentStep.value === Step.Receipt ? Step.Items : Step.Guests);
+}
 </script>
 
 <template>
-  <UContainer class="py-8 max-w-md mx-auto">
-    <Breadcrumb :current="draft.draft?.currentStep ?? Step.Guests" />
+  <div class="app-screen">
+    <AppBar
+      :title="stepInfo.title"
+      :meta="`Step ${stepInfo.number} of 3`"
+      :progress="stepInfo.number / 3"
+      show-back
+      @back="onBack"
+    >
+      <template #trailing>
+        <button
+          type="button"
+          class="iconbtn"
+          aria-label="Check details"
+          :aria-expanded="detailsOpen"
+          @click="toggleDetails"
+        >
+          <UIcon name="i-lucide-ellipsis" class="size-5" aria-hidden="true" />
+        </button>
+      </template>
+    </AppBar>
 
-    <div>
-      <Guests v-if="draft.draft?.currentStep === Step.Guests" />
-      <Items v-else-if="draft.draft?.currentStep === Step.Items" />
-      <Receipt v-else-if="draft.draft?.currentStep === Step.Receipt" />
-    </div>
-  </UContainer>
+    <Transition name="step" mode="out-in" @after-leave="onStepAfterLeave">
+      <Guests
+        v-if="displayedStep === Step.Guests"
+        :key="Step.Guests"
+        :details-open="detailsOpen"
+        @toggle-details="toggleDetails"
+        @close-details="closeDetails"
+      />
+      <Items
+        v-else-if="displayedStep === Step.Items"
+        :key="Step.Items"
+        :details-open="detailsOpen"
+        @close-details="closeDetails"
+      />
+      <Receipt
+        v-else
+        :key="Step.Receipt"
+        :details-open="detailsOpen"
+        @close-details="closeDetails"
+      />
+    </Transition>
+  </div>
 </template>

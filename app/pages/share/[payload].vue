@@ -38,9 +38,18 @@ onMounted(async () => {
 </script>
 
 <template>
-  <UContainer class="py-8 max-w-md mx-auto">
-    <div class="text-center py-12 text-neutral-500">
-      Opening shared check...
-    </div>
-  </UContainer>
+  <div class="app-screen">
+    <AppBar
+      title="Shared check"
+      show-back
+      back-aria-label="Back to home"
+      @back="router.push('/')"
+    />
+    <main class="app-scroll">
+      <div class="loading-line" role="status" aria-live="polite">
+        <span class="spinner" aria-hidden="true" />
+        <span>Opening shared check…</span>
+      </div>
+    </main>
+  </div>
 </template>

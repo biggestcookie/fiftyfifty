@@ -173,6 +173,9 @@ export default defineEventHandler(async (event) => {
             responseMimeType: "application/json",
             responseSchema,
             abortSignal: controller.signal,
+            // Opt out of request/response logging storage where the Gemini
+            // Developer API supports it (also covers Netlify AI Gateway).
+            store: false,
           },
         });
 

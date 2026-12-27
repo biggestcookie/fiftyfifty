@@ -1,9 +1,21 @@
 <script setup lang="ts">
 useHead({
-  meta: [{ name: "viewport", content: "width=device-width, initial-scale=1" }],
+  meta: [
+    {
+      name: "viewport",
+      content: "width=device-width, initial-scale=1, viewport-fit=cover",
+    },
+  ],
   link: [
     { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
     { rel: "apple-touch-icon", href: "/icons/icon-192.png" },
+    {
+      rel: "preload",
+      href: "/fonts/geist/geist-latin-variable.woff2",
+      as: "font",
+      type: "font/woff2",
+      crossorigin: "",
+    },
   ],
   htmlAttrs: {
     lang: "en",
@@ -23,10 +35,15 @@ useSeoMeta({
 });
 
 const checkStore = useCheckStore();
-const config = useRuntimeConfig();
+const { flushPendingRevocations } = useCheckShare();
 
 onMounted(async () => {
   await checkStore.loadAll();
+  void flushPendingRevocations();
+});
+
+useEventListener(window, "online", () => {
+  void flushPendingRevocations();
 });
 </script>
 
@@ -34,29 +51,10 @@ onMounted(async () => {
   <UApp>
     <VitePwaManifest />
 
-    <UHeader
-      v-motion
-      :initial="{ opacity: 0, y: -8 }"
-      :enter="{ opacity: 1, y: 0, transition: { duration: 250 } }"
-      title="FiftyFifty"
-      to="/"
-      :toggle="false"
-      :ui="{ root: 'static' }"
-    >
-      <template #right>
-        <ColorModeSelect />
-      </template>
-    </UHeader>
-
-    <UMain>
-      <NuxtPage />
-    </UMain>
-
-    <footer
-      class="text-center text-xs text-muted py-4"
-      aria-label="App version"
-    >
-      v{{ config.public.appVersion }}
-    </footer>
+    <div class="app-stage">
+      <div class="app-frame">
+        <NuxtPage />
+      </div>
+    </div>
   </UApp>
 </template>

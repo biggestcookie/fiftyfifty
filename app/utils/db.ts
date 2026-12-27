@@ -22,8 +22,15 @@ export interface SharedCheckPreview {
   itemLabels: string[];
 }
 
+/** Share credentials queued until the server acknowledges the delete. */
+export interface PendingRevocation {
+  shareId: string;
+  editToken: string;
+  createdAt: number;
+}
+
 const DB_NAME = "fiftyfifty";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -36,6 +43,9 @@ export function getDb(): Promise<IDBPDatabase> {
         }
         if (!db.objectStoreNames.contains("sharedChecks")) {
           db.createObjectStore("sharedChecks", { keyPath: "shareId" });
+        }
+        if (!db.objectStoreNames.contains("pendingRevocations")) {
+          db.createObjectStore("pendingRevocations", { keyPath: "shareId" });
         }
       },
     });
@@ -113,4 +123,21 @@ export async function markSharedCheckExpired(shareId: string): Promise<void> {
     | undefined;
   if (!existing || existing.expiresAt === 0) return;
   await db.put("sharedChecks", { ...existing, expiresAt: 0 });
+}
+
+export async function putPendingRevocation(
+  revocation: PendingRevocation
+): Promise<void> {
+  const db = await getDb();
+  await db.put("pendingRevocations", clone(revocation));
+}
+
+export async function getAllPendingRevocations(): Promise<PendingRevocation[]> {
+  const db = await getDb();
+  return (await db.getAll("pendingRevocations")) as PendingRevocation[];
+}
+
+export async function deletePendingRevocation(shareId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete("pendingRevocations", shareId);
 }

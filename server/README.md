@@ -59,6 +59,24 @@ for isolated server work.
 Never expose these variables to the client bundle. `NETLIFY_AUTH_TOKEN` and
 `NETLIFY_SITE_ID` are deploy/CI secrets only.
 
+### Data retention
+
+- Server OCR sends `store: false` in the Gemini request, opting out of
+  per-request request/response logging storage where the Gemini Developer API
+  (including Netlify AI Gateway) supports it. It does not use the Interactions
+  API, Grounding, file stores, or agent tools.
+- Netlify AI Gateway does not store prompts or model outputs and applies ZDR
+  routing to OpenRouter-served models. For directly served Gemini models it
+  exposes no ZDR toggle or custom-header passthrough.
+- Provider-side retention that the request cannot disable: abuse-monitoring
+  logging under Google Cloud terms (for Google Cloud-governed usage), and
+  implicit/durable context caching (in-memory plus optionally durable, up to
+  24h). Durable caching can only be disabled at the Google Cloud project level
+  via `cacheConfig`; doing that requires your own Google Cloud project/Vertex
+  credentials instead of the Gateway (setting `GOOGLE_API_KEY` or
+  `GOOGLE_VERTEX_BASE_URL` prevents Gateway injection). Keep on-device
+  scanning for strict zero-upload use.
+
 ## Request limits
 
 - `POST /api/checks` and `PATCH /api/checks/:id` reject JSON bodies over

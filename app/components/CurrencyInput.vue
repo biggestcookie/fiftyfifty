@@ -5,6 +5,8 @@ const props = defineProps<{
   modelValue: number;
   decimals: number;
   placeholder?: string;
+  ariaLabel?: string;
+  class?: string;
 }>();
 
 const emit = defineEmits<{
@@ -35,7 +37,13 @@ watch(number, (val) => emit("update:modelValue", val));
   <UInput
     :model-value="display"
     :placeholder="placeholder"
+    :aria-label="ariaLabel"
     inputmode="decimal"
+    :class="props.class"
+    :ui="{
+      root: 'currency-input-root',
+      base: 'currency-input-field',
+    }"
     @update:model-value="onInput"
   />
 </template>

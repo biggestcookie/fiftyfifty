@@ -21,8 +21,17 @@ type LoadState =
   | "offline";
 
 const route = useRoute();
+const router = useRouter();
 const state = ref<LoadState>("loading");
 const check = ref<Check | null>(null);
+const checkViewRef = ref<{
+  openPayment: (guestIds?: string[]) => void;
+  closeDrawer: () => void;
+} | null>(null);
+
+const hasHandles = computed(() =>
+  Boolean(check.value?.venmoHandle || check.value?.zelleHandle)
+);
 
 async function load() {
   state.value = "loading";
@@ -126,42 +135,79 @@ const errorState = computed(() => {
   }
 });
 
+function onPay() {
+  checkViewRef.value?.openPayment();
+}
+
 onMounted(load);
 </script>
 
 <template>
-  <UContainer class="py-8 max-w-md mx-auto">
-    <div v-if="state === 'loading'" class="flex flex-col gap-4">
-      <USkeleton class="h-8 w-48 mx-auto" />
-      <USkeleton class="h-24 w-full" />
-      <USkeleton class="h-16 w-full" />
-      <USkeleton class="h-40 w-full" />
-      <USkeleton class="h-16 w-full" />
-    </div>
+  <div class="app-screen">
+    <AppBar
+      title="Shared check"
+      show-back
+      back-icon="i-lucide-house"
+      back-aria-label="Back to home"
+      @back="router.push('/')"
+    />
 
-    <CheckView v-else-if="state === 'ready' && check" :check="check" />
-
-    <UCard v-else class="mt-6">
-      <div class="flex flex-col items-center gap-3 py-6 text-center">
-        <UIcon :name="errorState.icon" class="size-10 text-neutral-400" />
-        <p class="font-semibold">{{ errorState.title }}</p>
-        <p class="text-sm text-neutral-500">{{ errorState.message }}</p>
-
-        <UButton
-          v-if="state === 'offline'"
-          label="Try again"
-          icon="i-lucide-refresh-cw"
-          class="mt-2 min-h-[44px]"
-          @click="load"
-        />
-        <UButton
-          label="Go to FiftyFifty"
-          variant="ghost"
-          color="neutral"
-          class="min-h-[44px]"
-          to="/"
-        />
+    <main v-if="state === 'loading'" class="app-scroll">
+      <div class="skeleton-summary">
+        <div class="skeleton-box skeleton-title" />
+        <div class="skeleton-box skeleton-meta" />
+        <div class="skeleton-box skeleton-total" />
       </div>
-    </UCard>
-  </UContainer>
+      <div class="list check-section">
+        <div v-for="n in 3" :key="n" class="skeleton-row">
+          <div class="row-main">
+            <div class="skeleton-box skeleton-line-lg" />
+            <div class="skeleton-box skeleton-line-sm" />
+          </div>
+          <div class="skeleton-box skeleton-amount" />
+        </div>
+      </div>
+    </main>
+
+    <template v-else-if="state === 'ready' && check">
+      <CheckView ref="checkViewRef" :check="check" />
+      <ActionDock v-if="hasHandles">
+        <UButton
+          class="btn btn-primary btn-block"
+          icon="i-lucide-send"
+          label="Pay"
+          @click="onPay"
+        />
+      </ActionDock>
+    </template>
+
+    <main v-else class="app-scroll">
+      <div class="list check-section">
+        <EmptyState
+          :icon="errorState.icon"
+          :title="errorState.title"
+          :message="errorState.message"
+        >
+          <template #actions>
+            <button
+              v-if="state === 'offline'"
+              type="button"
+              class="btn btn-primary btn-compact"
+              @click="load"
+            >
+              <UIcon
+                name="i-lucide-refresh-cw"
+                class="size-4"
+                aria-hidden="true"
+              />
+              Try again
+            </button>
+            <NuxtLink class="btn btn-ghost btn-compact" to="/">
+              Go to FiftyFifty
+            </NuxtLink>
+          </template>
+        </EmptyState>
+      </div>
+    </main>
+  </div>
 </template>

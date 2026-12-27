@@ -3,21 +3,113 @@ import QRCode from "qrcode-svg";
 import type { Check } from "~/types/check";
 import { normalizeZelleHandle } from "~/utils/zelle";
 import { buildSharedCheckUrl } from "~/utils/share";
+import SharePromptSheet from "~/components/check/SharePromptSheet.vue";
+import ShareQrSheet from "~/components/check/ShareQrSheet.vue";
+import ShareConsentSheet from "~/components/check/ShareConsentSheet.vue";
 
 const route = useRoute();
 const router = useRouter();
 const checkStore = useCheckStore();
 const flow = useSplitFlow();
 const { share, isSharing } = useShareCheck();
-const { isShareExpired, needsPaymentPrompt, ensureShare, retryPendingSync } =
-  useCheckShare();
+const {
+  isShareExpired,
+  needsPaymentPrompt,
+  ensureShare,
+  retryPendingSync,
+  revokeShare,
+} = useCheckShare();
+const toast = useToast();
+
+const check = ref<Check | null>(null);
+const checkViewRef = ref<{
+  openPayment: (guestIds?: string[]) => void;
+  closeDrawer: () => void;
+} | null>(null);
+
+const {
+  acknowledged: shareConsentAcknowledged,
+  acknowledge: acknowledgeShare,
+} = useShareConsent();
+
+const shareConsentOpen = ref(false);
+const shareConsentDontAsk = ref(false);
+const shareConsentAction = ref<"share" | "qr" | null>(null);
+const sharePromptOpen = ref(false);
+const sharePromptTarget = ref<"share" | "qr">("share");
+const sharePromptVenmo = ref("");
+const sharePromptZelle = ref("");
+const sharePromptBusy = ref(false);
+const sharePromptError = ref<string | null>(null);
+
+const qrOpen = ref(false);
+const qrLoading = ref(false);
+const qrError = ref<string | null>(null);
+const qrSvg = ref("");
+const qrUrl = ref("");
+
+const deleteOpen = ref(false);
+const deleting = ref(false);
+const hasActiveShare = computed(() => {
+  const share = check.value?.share;
+  return Boolean(share && share.expiresAt > Date.now());
+});
+const deleteCopy = computed(() =>
+  hasActiveShare.value
+    ? "Deletes this check from this device as well as its temporary upload."
+    : "Deletes this check from this device."
+);
+
+const SHARE_ERROR =
+  "Couldn't create a share link. Check your connection and try again.";
+
+const shareButtonLabel = computed(() =>
+  check.value?.share && isShareExpired(check.value)
+    ? "Share link again"
+    : "Share link"
+);
+
+function closeInlineDrawer() {
+  checkViewRef.value?.closeDrawer();
+}
 
 function onEdit() {
   if (!check.value) return;
+  closeInlineDrawer();
   flow.edit(check.value);
 }
 
-async function onShare() {
+function openDeleteSheet() {
+  if (!check.value) return;
+  closeInlineDrawer();
+  deleteOpen.value = true;
+}
+
+async function onConfirmDelete() {
+  if (!check.value || deleting.value) return;
+  deleting.value = true;
+  try {
+    const target = check.value;
+    await revokeShare(target);
+    await checkStore.remove(target.id);
+    deleteOpen.value = false;
+    toast.add({ title: "Check deleted" });
+    await router.replace("/");
+  } finally {
+    deleting.value = false;
+  }
+}
+
+function requestShareConsent(action: "share" | "qr"): boolean {
+  if (shareConsentAcknowledged.value) return true;
+  closeInlineDrawer();
+  shareConsentAction.value = action;
+  shareConsentDontAsk.value = false;
+  shareConsentOpen.value = true;
+  return false;
+}
+
+async function performShare() {
   if (!check.value) return;
   if (needsPaymentPrompt(check.value)) {
     openSharePrompt("share");
@@ -27,9 +119,28 @@ async function onShare() {
   if (updated) check.value = updated;
 }
 
-const qrOpen = ref(false);
-const qrError = ref<string | null>(null);
-const qrSvg = ref<string>("");
+async function onShare() {
+  if (!check.value) return;
+  closeInlineDrawer();
+  if (!requestShareConsent("share")) return;
+  await performShare();
+}
+
+async function onConsentConfirm() {
+  if (shareConsentDontAsk.value) acknowledgeShare();
+  shareConsentOpen.value = false;
+  const action = shareConsentAction.value;
+  shareConsentAction.value = null;
+  shareConsentDontAsk.value = false;
+  if (action === "share") await performShare();
+  else if (action === "qr") await performOpenQr();
+}
+
+function onConsentCancel() {
+  shareConsentOpen.value = false;
+  shareConsentAction.value = null;
+  shareConsentDontAsk.value = false;
+}
 
 async function showQr(target: Check, includePayment: boolean) {
   const updated = await ensureShare(target, { includePayment });
@@ -38,47 +149,49 @@ async function showQr(target: Check, includePayment: boolean) {
 
   const url = buildSharedCheckUrl(updated.share.shareId);
   qrSvg.value = new QRCode({ content: url, width: 200, height: 200 }).svg();
-  qrOpen.value = true;
+  qrUrl.value = url;
 }
 
-async function onToggleQr() {
+async function performOpenQr() {
   if (!check.value) return;
-  if (qrOpen.value) {
-    qrOpen.value = false;
-    return;
-  }
   qrError.value = null;
   if (needsPaymentPrompt(check.value)) {
     openSharePrompt("qr");
     return;
   }
+  qrOpen.value = true;
+  qrLoading.value = true;
+  qrSvg.value = "";
+  qrUrl.value = "";
   try {
     // QR always encodes the short server link; create one when needed.
     await showQr(check.value, true);
   } catch {
-    qrError.value =
-      "Couldn't create a share link. Check your connection and try again.";
+    qrError.value = SHARE_ERROR;
+  } finally {
+    qrLoading.value = false;
   }
 }
 
-type SharePromptTarget = "share" | "qr";
-
-const sharePromptOpen = ref(false);
-const sharePromptTarget = ref<SharePromptTarget>("share");
-const sharePromptVenmo = ref("");
-const sharePromptZelle = ref("");
-const sharePromptBusy = ref(false);
-const sharePromptHasHandle = computed(
-  () =>
-    sharePromptVenmo.value.trim().length > 0 ||
-    sharePromptZelle.value.trim().length > 0
-);
-
-function openSharePrompt(target: SharePromptTarget) {
+async function openQr() {
   if (!check.value) return;
+  closeInlineDrawer();
+  if (!requestShareConsent("qr")) return;
+  await performOpenQr();
+}
+
+function onRetryQr() {
+  qrOpen.value = false;
+  void performOpenQr();
+}
+
+function openSharePrompt(target: "share" | "qr") {
+  if (!check.value) return;
+  closeInlineDrawer();
   sharePromptTarget.value = target;
   sharePromptVenmo.value = check.value.venmoHandle ?? "";
   sharePromptZelle.value = check.value.zelleHandle ?? "";
+  sharePromptError.value = null;
   sharePromptOpen.value = true;
 }
 
@@ -100,6 +213,7 @@ async function persistPromptHandles(current: Check): Promise<Check> {
 async function onConfirmSharePrompt(includePayment: boolean) {
   if (!check.value || sharePromptBusy.value) return;
   sharePromptBusy.value = true;
+  sharePromptError.value = null;
 
   try {
     let target = check.value;
@@ -112,68 +226,28 @@ async function onConfirmSharePrompt(includePayment: boolean) {
       try {
         await showQr(target, includePayment);
       } catch {
-        qrError.value =
-          "Couldn't create a share link. Check your connection and try again.";
+        // Keep the prompt open so the user can retry.
+        sharePromptError.value = SHARE_ERROR;
+        return;
       }
       sharePromptOpen.value = false;
+      qrError.value = null;
+      qrOpen.value = true;
       return;
     }
 
     const updated = await share(target, { includePayment });
     // Keep the prompt open on failure so the user can retry.
-    if (!updated) return;
+    if (!updated) {
+      sharePromptError.value = SHARE_ERROR;
+      return;
+    }
     check.value = updated;
     sharePromptOpen.value = false;
   } finally {
     sharePromptBusy.value = false;
   }
 }
-
-function onCloseQr() {
-  qrOpen.value = false;
-}
-
-const check = ref<Check | null>(null);
-
-type ShareTone = "neutral" | "warning" | "success" | "error";
-
-const shareStatus = computed<{ label: string; tone: ShareTone }>(() => {
-  const share = check.value?.share;
-  if (!share) return { label: "Not shared", tone: "neutral" };
-  if (share.pendingSync) {
-    return { label: "Changes waiting to sync", tone: "warning" };
-  }
-  if (share.expiresAt <= Date.now()) {
-    return { label: "Shared link expired", tone: "error" };
-  }
-
-  // Small tolerance for server/client clock skew so a fresh 7-day link
-  // doesn't read as 8 days.
-  const days = Math.max(
-    1,
-    Math.ceil((share.expiresAt - Date.now() - 60_000) / 86_400_000)
-  );
-  return {
-    label: `Shared link active · expires in ${days} day${
-      days === 1 ? "" : "s"
-    }`,
-    tone: "success",
-  };
-});
-
-const shareStatusClass = computed(
-  () =>
-    ({
-      neutral: "text-neutral-500",
-      warning: "text-warning-600",
-      success: "text-success-600",
-      error: "text-error-600",
-    }[shareStatus.value.tone])
-);
-
-const shareButtonLabel = computed(() =>
-  check.value?.share && isShareExpired(check.value) ? "Share again" : "Share"
-);
 
 onMounted(async () => {
   const { id } = route.params;
@@ -198,163 +272,124 @@ useEventListener(window, "online", async () => {
 </script>
 
 <template>
-  <UContainer class="py-8 max-w-md mx-auto">
-    <div v-if="!check" class="text-center py-12 text-neutral-500">
-      Loading...
-    </div>
+  <div class="app-screen">
+    <AppBar
+      title="Check"
+      show-back
+      back-icon="i-lucide-house"
+      back-aria-label="Back to home"
+      @back="router.push('/')"
+    >
+      <template #trailing>
+        <button
+          v-if="check"
+          type="button"
+          class="iconbtn delete-check-btn"
+          aria-label="Delete check"
+          :disabled="deleting"
+          @click="openDeleteSheet"
+        >
+          <UIcon name="i-lucide-trash-2" class="size-4" aria-hidden="true" />
+        </button>
+        <span v-else class="topbar-spacer" aria-hidden="true" />
+      </template>
+    </AppBar>
+
+    <template v-if="!check">
+      <main class="app-scroll">
+        <div class="skeleton-summary">
+          <div class="skeleton-box skeleton-title" />
+          <div class="skeleton-box skeleton-meta" />
+          <div class="skeleton-box skeleton-total" />
+        </div>
+        <div class="list check-section">
+          <div v-for="n in 3" :key="n" class="skeleton-row">
+            <div class="row-main">
+              <div class="skeleton-box skeleton-line-lg" />
+              <div class="skeleton-box skeleton-line-sm" />
+            </div>
+            <div class="skeleton-box skeleton-amount" />
+          </div>
+        </div>
+      </main>
+    </template>
 
     <template v-else>
-      <CheckView :check="check">
-        <template #actions>
-          <div
-            v-motion
-            :initial="{ opacity: 0 }"
-            :enter="{ opacity: 1, transition: { duration: 300, delay: 200 } }"
-            class="mt-4 flex justify-center gap-3"
-          >
-            <UButton
-              label="Edit check"
-              variant="ghost"
-              color="neutral"
-              icon="i-lucide-pencil"
-              class="min-h-[44px]"
-              @click="onEdit"
-            />
-            <UButton
-              :label="shareButtonLabel"
-              variant="ghost"
-              color="neutral"
-              icon="i-lucide-share-2"
-              class="min-h-[44px]"
-              :loading="isSharing"
-              :disabled="isSharing"
-              @click="onShare"
-            />
-            <UButton
-              label="QR"
-              variant="ghost"
-              color="neutral"
-              icon="i-lucide-qr-code"
-              class="min-h-[44px]"
-              @click="onToggleQr"
-            />
-          </div>
+      <CheckView ref="checkViewRef" :check="check" owner />
 
-          <p class="mt-2 text-center text-xs" :class="shareStatusClass">
-            {{ shareStatus.label }}
-          </p>
-
-          <div
-            v-if="qrError"
-            v-motion
-            :initial="{ opacity: 0, y: 8 }"
-            :enter="{ opacity: 1, y: 0, transition: { duration: 200 } }"
-            class="mt-4 flex justify-center"
-          >
-            <p class="text-sm text-error-600">{{ qrError }}</p>
-          </div>
-
-          <div
-            v-if="qrOpen"
-            v-motion
-            :initial="{ opacity: 0, y: 8 }"
-            :enter="{ opacity: 1, y: 0, transition: { duration: 200 } }"
-            class="mt-4 flex flex-col items-center gap-3"
-          >
-            <!-- eslint-disable-next-line vue/no-v-html -->
-            <div class="bg-white p-2 rounded-lg" v-html="qrSvg" />
-            <UButton
-              label="Close"
-              variant="ghost"
-              color="neutral"
-              icon="i-lucide-x"
-              class="min-h-[44px]"
-              @click="onCloseQr"
-            />
-          </div>
-        </template>
-
-        <template #footer>
-          <div class="mt-6 flex justify-center">
-            <UButton
-              label="Return to home"
-              variant="ghost"
-              color="neutral"
-              icon="i-lucide-arrow-left"
-              class="min-h-[44px]"
-              to="/"
-            />
-          </div>
-        </template>
-      </CheckView>
-
-      <UModal v-model:open="sharePromptOpen" title="Share a new link?">
-        <template #body>
-          <div class="flex flex-col gap-4">
-            <p class="text-sm text-neutral-600 dark:text-neutral-400">
-              Your previous share link expired. Include payment details in the
-              new link?
-            </p>
-
-            <UFormField label="Venmo">
-              <UInput
-                v-model="sharePromptVenmo"
-                placeholder="Username (no @)"
-                type="text"
-                autocomplete="off"
-                class="w-full"
-              />
-            </UFormField>
-
-            <UFormField label="Zelle">
-              <UInput
-                v-model="sharePromptZelle"
-                placeholder="Email or phone number"
-                type="email"
-                autocomplete="off"
-                class="w-full"
-              />
-            </UFormField>
-
-            <p class="text-xs text-neutral-500">
-              Sharing without payment details leaves your saved handles
-              untouched.
-            </p>
-          </div>
-        </template>
-        <template #footer>
-          <div class="flex flex-col gap-2 w-full">
-            <UButton
-              label="Create link with payment details"
-              color="primary"
-              size="lg"
-              block
-              class="min-h-[44px]"
-              :loading="sharePromptBusy"
-              :disabled="sharePromptBusy || !sharePromptHasHandle"
-              @click="onConfirmSharePrompt(true)"
-            />
-            <UButton
-              label="Share without payment details"
-              color="neutral"
-              variant="ghost"
-              block
-              class="min-h-[44px]"
-              :disabled="sharePromptBusy"
-              @click="onConfirmSharePrompt(false)"
-            />
-            <UButton
-              label="Cancel"
-              color="neutral"
-              variant="ghost"
-              block
-              class="min-h-[44px]"
-              :disabled="sharePromptBusy"
-              @click="sharePromptOpen = false"
-            />
-          </div>
-        </template>
-      </UModal>
+      <ActionDock>
+        <button
+          type="button"
+          class="dock-icon"
+          aria-label="Edit check"
+          :disabled="isSharing"
+          @click="onEdit"
+        >
+          <UIcon name="i-lucide-pencil" class="size-5" aria-hidden="true" />
+        </button>
+        <UButton
+          class="btn btn-primary btn-block"
+          :label="shareButtonLabel"
+          icon="i-lucide-share-2"
+          :loading="isSharing"
+          :disabled="isSharing"
+          @click="onShare"
+        />
+        <UButton
+          class="btn btn-secondary dock-qr-btn"
+          icon="i-lucide-qr-code"
+          label="QR"
+          aria-label="Show QR code"
+          :disabled="isSharing"
+          @click="openQr"
+        />
+      </ActionDock>
     </template>
-  </UContainer>
+
+    <SharePromptSheet
+      v-model="sharePromptOpen"
+      v-model:venmo="sharePromptVenmo"
+      v-model:zelle="sharePromptZelle"
+      :busy="sharePromptBusy"
+      :error="sharePromptError"
+      @confirm="onConfirmSharePrompt"
+    />
+
+    <ShareQrSheet
+      v-model="qrOpen"
+      :qr-svg="qrSvg"
+      :url="qrUrl"
+      :loading="qrLoading"
+      :error="qrError"
+      @retry="onRetryQr"
+    />
+
+    <ShareConsentSheet
+      v-model="shareConsentOpen"
+      v-model:dont-ask="shareConsentDontAsk"
+      @confirm="onConsentConfirm"
+      @cancel="onConsentCancel"
+    />
+
+    <AppSheet v-model="deleteOpen" title="Delete this check?">
+      <p class="sheet-copy">{{ deleteCopy }}</p>
+      <template #footer>
+        <UButton
+          class="btn btn-danger btn-block"
+          label="Delete check"
+          :loading="deleting"
+          :disabled="deleting"
+          @click="onConfirmDelete"
+        />
+        <button
+          type="button"
+          class="btn btn-ghost btn-block"
+          :disabled="deleting"
+          @click="deleteOpen = false"
+        >
+          Cancel
+        </button>
+      </template>
+    </AppSheet>
+  </div>
 </template>

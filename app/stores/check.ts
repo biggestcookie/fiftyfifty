@@ -5,10 +5,15 @@ import { getAllChecks, getCheck, putCheck, deleteCheck } from "~/utils/db";
 export const useCheckStore = defineStore("checks", {
   state: () => ({
     checks: [] as Check[],
+    loaded: false,
   }),
   actions: {
     async loadAll() {
-      this.checks = await getAllChecks();
+      try {
+        this.checks = await getAllChecks();
+      } finally {
+        this.loaded = true;
+      }
     },
     async loadById(id: string): Promise<Check | undefined> {
       const check = await getCheck(id);

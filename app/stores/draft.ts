@@ -36,6 +36,18 @@ export const useDraftStore = defineStore("draft", {
   }),
   getters: {
     isActive: (state) => state.draft !== null,
+    hasContent: (state) => {
+      const { draft } = state;
+      if (!draft) return false;
+      return (
+        draft.guests.length > 0 ||
+        draft.items.length > 0 ||
+        draft.fees.some((fee) => fee.amount > 0) ||
+        Boolean((draft.name ?? "").trim()) ||
+        Boolean((draft.venmoHandle ?? "").trim()) ||
+        Boolean((draft.zelleHandle ?? "").trim())
+      );
+    },
     guestCount: (state) => state.draft?.guests.length ?? 0,
     itemCount: (state) => state.draft?.items.length ?? 0,
     canUndoScan: (state) => state.scanUndoSnapshot !== null,
@@ -252,7 +264,6 @@ export const useDraftStore = defineStore("draft", {
       };
 
       await checkStore.add(check);
-      this.reset();
       return check;
     },
   },

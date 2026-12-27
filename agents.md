@@ -22,6 +22,7 @@ details live in `README.md`.
 # Architecture map
 
 - `app/` — client pages, stores, composables, workers.
+- `app/components/` — shared shell/UI primitives (`AppBar`, `ActionDock`, `AppSheet`, `AppDrawer`, `EmptyState`, `SettingsSheet`, `InstallBanner`) and check-view components.
 - `shared/types/` — types shared by client and server.
 - `shared/utils/` — pure helpers such as `computeTotals`.
 - `shared/server/` — check store, validation, tokens, expiry, cleanup, and the
@@ -34,8 +35,9 @@ details live in `README.md`.
 
 # Storage & PWA
 
-- Local structured data: IndexedDB (`checks`, and non-PII `sharedChecks`
-  previews). DB version is bumped when a new store is added.
+- Local structured data: IndexedDB (`checks`, non-PII `sharedChecks`
+  previews, and `pendingRevocations` for retrying server deletes). DB version is
+  bumped when a new store is added.
 - Ephemeral UI flags: localStorage.
 - PWA: service worker for app shell caching; web manifest for install metadata.
 - `/api/**` must use Workbox `NetworkOnly` and must never be cached or
@@ -61,6 +63,9 @@ details live in `README.md`.
 - Shared GET responses never include `editTokenHash`.
 - `GET /s/:id` must always re-fetch the live copy. No cached check content on
   offline/error.
+- Deleting a local check revokes the server share (204 tombstone); failed or
+  offline revocations are queued in IndexedDB and retried on launch and when
+  the device reconnects.
 
 ## Receipt OCR
 
@@ -74,6 +79,9 @@ details live in `README.md`.
 - Receipt images and OCR text are transient. Never write them to Blobs, logs,
   telemetry, or IndexedDB.
 - On-device OCR is the explicit privacy path and must remain functional.
+- Server OCR sets `store: false` on Gemini requests. Netlify AI Gateway does
+  not store prompts/outputs; see `server/README.md` for provider-side caching/
+  logging limits.
 - The server API returns `{ items, fees, confidence }`, matching
   `ParsedReceipt`.
 

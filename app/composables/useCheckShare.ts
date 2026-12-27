@@ -1,5 +1,10 @@
 import type { Check, ShareRef } from "~/types/check";
 import { toSharedCheck } from "~/utils/share";
+import {
+  deletePendingRevocation,
+  getAllPendingRevocations,
+  putPendingRevocation,
+} from "~/utils/db";
 
 interface CreateShareResponse {
   shareId: string;
@@ -179,23 +184,70 @@ export function useCheckShare() {
     return checkStore.checks.find((c) => c.id === check.id);
   }
 
+  async function deleteRemoteShare(share: {
+    shareId: string;
+    editToken: string;
+  }): Promise<"done" | "retry"> {
+    try {
+      const response = await fetch(`/api/checks/${share.shareId}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${share.editToken}` },
+      });
+      // 403 means this device no longer holds the matching token; retrying
+      // cannot succeed, and the server copy expires on its own.
+      if (
+        response.ok ||
+        response.status === 403 ||
+        response.status === 404 ||
+        response.status === 410
+      ) {
+        return "done";
+      }
+      return "retry";
+    } catch {
+      return "retry";
+    }
+  }
+
   /**
-   * Best-effort revoke followed by dropping local share metadata. Offline
-   * failures are ignored: the server copy expires on its own.
+   * Best-effort revoke followed by dropping local share metadata. If the
+   * server cannot be reached, queue the share credentials and retry later
+   * (on launch and when the device comes back online).
    */
   async function revokeShare(check: Check): Promise<void> {
     const { share } = check;
     if (share) {
-      try {
-        await fetch(`/api/checks/${share.shareId}`, {
-          method: "DELETE",
-          headers: { authorization: `Bearer ${share.editToken}` },
+      const result = await deleteRemoteShare(share);
+      if (result === "retry") {
+        await putPendingRevocation({
+          shareId: share.shareId,
+          editToken: share.editToken,
+          createdAt: Date.now(),
         });
-      } catch {
-        // Offline: the link expires server-side.
+      } else {
+        await deletePendingRevocation(share.shareId);
       }
     }
     await checkStore.clearShare(check.id);
+  }
+
+  async function flushPendingRevocations(): Promise<void> {
+    let pending: Awaited<ReturnType<typeof getAllPendingRevocations>> = [];
+    try {
+      pending = await getAllPendingRevocations();
+    } catch {
+      return;
+    }
+    for (const entry of pending) {
+      const result = await deleteRemoteShare(entry);
+      if (result === "done") {
+        try {
+          await deletePendingRevocation(entry.shareId);
+        } catch {
+          // Best effort; it will be retried on the next flush.
+        }
+      }
+    }
   }
 
   return {
@@ -207,5 +259,6 @@ export function useCheckShare() {
     syncSharedCheck,
     retryPendingSync,
     revokeShare,
+    flushPendingRevocations,
   };
 }

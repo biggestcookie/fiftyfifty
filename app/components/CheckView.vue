@@ -1,438 +1,144 @@
 <script setup lang="ts">
-import type { Check, Guest, Item } from "~/types/check";
-import { openVenmoWithFallback, tryZelleScheme } from "~/utils/payment";
-import { formatZelleHandle } from "~/utils/zelle";
+import type { Check } from "~/types/check";
+import type { GuestBreakdownRow } from "~/utils/guestBreakdown";
+import CheckSummary from "~/components/check/CheckSummary.vue";
+import GuestList from "~/components/check/GuestList.vue";
+import GuestBreakdownDrawer from "~/components/check/GuestBreakdownDrawer.vue";
+import ReceiptDrawer from "~/components/check/ReceiptDrawer.vue";
+import PaymentSheet from "~/components/check/PaymentSheet.vue";
 
-const props = defineProps<{ check: Check }>();
-const check = toRef(props, "check");
-const uiStore = useUiStore();
+const props = defineProps<{
+  check: Check;
+  owner?: boolean;
+}>();
 
-const createdAtText = computed(() =>
-  new Date(check.value.createdAt).toLocaleString("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  })
+const activeDrawer = ref<
+  { type: "receipt" } | { type: "guest"; guestId: string } | null
+>(null);
+
+const paymentOpen = ref(false);
+const paymentPreselected = ref<string[]>([]);
+
+const rows = computed<GuestBreakdownRow[]>(() =>
+  computeGuestBreakdowns(props.check)
 );
 
-interface GuestItem {
-  item: Item;
-  share: number;
-}
-
-interface GuestBreakdown {
-  guest: Guest;
-  displayName: string;
-  total: number;
-  items: GuestItem[];
-  taxTipShare: number;
-}
-
-const guestsWithBreakdown = computed<GuestBreakdown[]>(() => {
-  const { guests, items, totals } = check.value;
-
-  return guests.map((guest, index) => {
-    const guestItems: GuestItem[] = [];
-    let rawTotal = 0;
-
-    for (const item of items) {
-      if (!item.guestIds.includes(guest.id)) continue;
-      const share = item.amount / item.guestIds.length;
-      guestItems.push({ item, share });
-      rawTotal += share;
-    }
-
-    const total = totals[guest.id] ?? 0;
-    const feesShare = total - rawTotal;
-
-    return {
-      guest,
-      displayName: guestDisplayName(guest, index),
-      total,
-      items: guestItems,
-      taxTipShare: feesShare,
-    };
-  });
-});
-
-function onToggleGuest(id: string) {
-  uiStore.toggleGuest(id);
-}
-
-const grandTotal = computed(() =>
-  Object.values(check.value.totals).reduce((sum, value) => sum + value, 0)
+const hasHandles = computed(() =>
+  Boolean(props.check.venmoHandle || props.check.zelleHandle)
 );
 
-const itemsExpanded = ref(false);
-
-function toggleItems() {
-  itemsExpanded.value = !itemsExpanded.value;
-}
-
-/** Items + fees shown in the receipt dropdown. */
-const receiptEntries = computed(() => [
-  ...check.value.items.map((item) => ({
-    key: item.id,
-    label: item.label || "Unnamed item",
-    amount: item.amount,
-  })),
-  ...check.value.fees.map((fee) => ({
-    key: `fee-${fee.id}`,
-    label: fee.label || "Fee",
-    amount: fee.amount,
-  })),
-]);
-
-const hasVenmo = computed(() => !!check.value.venmoHandle);
-const hasZelle = computed(() => !!check.value.zelleHandle);
-const formattedZelle = computed(() =>
-  check.value.zelleHandle ? formatZelleHandle(check.value.zelleHandle) : ""
+const receiptOpen = computed(() => activeDrawer.value?.type === "receipt");
+const activeGuestId = computed(() =>
+  activeDrawer.value?.type === "guest" ? activeDrawer.value.guestId : null
 );
 
-/** "Who are you paying for?" modal state. */
-type PaymentMethodKey = "venmo" | "zelle";
-const paymentModalOpen = ref(false);
-const paymentModalMethod = ref<PaymentMethodKey | null>(null);
-const selectedGuestIds = ref<Set<string>>(new Set());
-/**
- * When the Zelle scheme fails on mobile, the modal flips from the guest
- * selection view to a "copied to clipboard" view rather than opening a
- * second modal. `null` means the selection view is showing.
- */
-const zelleCopyState = ref(false);
-
-function openPaymentModal(method: PaymentMethodKey) {
-  paymentModalMethod.value = method;
-  selectedGuestIds.value = new Set();
-  zelleCopyState.value = false;
-  handleCopied.value = false;
-  paymentModalOpen.value = true;
+function closeDrawer() {
+  activeDrawer.value = null;
 }
 
-const selectedTotal = computed(() => {
-  let sum = 0;
-  for (const breakdown of guestsWithBreakdown.value) {
-    if (selectedGuestIds.value.has(breakdown.guest.id)) {
-      sum += breakdown.total;
-    }
+function toggleReceipt() {
+  if (receiptOpen.value) {
+    activeDrawer.value = null;
+    return;
   }
-  return sum;
-});
-
-function toggleGuestSelected(id: string) {
-  const next = new Set(selectedGuestIds.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  selectedGuestIds.value = next;
+  activeDrawer.value = { type: "receipt" };
 }
 
-const canConfirmPay = computed(() => selectedTotal.value > 0);
-
-const paymentNote = computed(() => {
-  const labels = new Set<string>();
-  for (const breakdown of guestsWithBreakdown.value) {
-    if (!selectedGuestIds.value.has(breakdown.guest.id)) continue;
-    for (const guestItem of breakdown.items) {
-      labels.add(guestItem.item.label || "Unnamed item");
-    }
+function toggleGuest(guestId: string) {
+  if (activeGuestId.value === guestId) {
+    activeDrawer.value = null;
+    return;
   }
-  if (labels.size === 0) return checkName(check.value);
-  return Array.from(labels).join(", ");
-});
-
-const payButtonLabel = computed(() => {
-  const amount = formatCurrency(
-    selectedTotal.value,
-    check.value.currencySymbol
-  );
-  if (paymentModalMethod.value === "venmo" && check.value.venmoHandle) {
-    return `Pay ${amount} to ${check.value.venmoHandle} on Venmo`;
-  }
-  if (paymentModalMethod.value === "zelle" && formattedZelle.value) {
-    return `Pay ${amount} to ${formattedZelle.value} on Zelle`;
-  }
-  return "";
-});
-
-function onPayVenmo() {
-  if (!check.value.venmoHandle) return;
-  openPaymentModal("venmo");
+  activeDrawer.value = { type: "guest", guestId };
 }
 
-function onPayZelle() {
-  if (!check.value.zelleHandle) return;
-  openPaymentModal("zelle");
+function openPayment(guestIds: string[] = []) {
+  activeDrawer.value = null;
+  paymentPreselected.value = guestIds;
+  paymentOpen.value = true;
 }
 
-async function onConfirmPay() {
-  if (!canConfirmPay.value) return;
-  if (paymentModalMethod.value === "venmo" && check.value.venmoHandle) {
-    await openVenmoWithFallback(
-      check.value.venmoHandle,
-      selectedTotal.value,
-      paymentNote.value
-    );
-  } else if (paymentModalMethod.value === "zelle" && check.value.zelleHandle) {
-    const opened = await tryZelleScheme(check.value.zelleHandle);
-    if (opened) return;
-    await copyZelleHandle();
-    zelleCopyState.value = true;
-  }
+function payGuest(guestId: string) {
+  openPayment([guestId]);
 }
 
-const handleCopied = ref(false);
-
-async function copyZelleHandle() {
-  if (!check.value.zelleHandle) return;
-  try {
-    await navigator.clipboard.writeText(check.value.zelleHandle);
-    handleCopied.value = true;
-    window.setTimeout(() => {
-      handleCopied.value = false;
-    }, 2000);
-  } catch {
-    // Clipboard may be unavailable; the modal still shows the handle
-    // inline so the user can copy manually if needed.
-  }
-}
+defineExpose({ openPayment, closeDrawer });
 </script>
 
 <template>
-  <div>
-    <UPageHeader :title="checkName(check)" :description="createdAtText" />
+  <main class="app-scroll">
+    <CheckSummary :check="check" :owner="props.owner" />
 
-    <UCard
-      v-motion
-      :initial="{ opacity: 0, y: 12 }"
-      :enter="{ opacity: 1, y: 0, transition: { duration: 250, delay: 80 } }"
-      class="mt-6"
-    >
-      <div class="flex flex-col items-center gap-2 text-center">
-        <span class="text-xs uppercase tracking-wide text-neutral-500">
-          Total
-        </span>
-        <span class="text-2xl font-semibold">
-          {{ formatCurrency(grandTotal, check.currencySymbol) }}
-        </span>
-      </div>
-    </UCard>
-
-    <UCard
-      v-motion
-      :initial="{ opacity: 0, y: 12 }"
-      :enter="{ opacity: 1, y: 0, transition: { duration: 250, delay: 160 } }"
-      class="mt-4"
-    >
+    <div class="list check-section">
       <button
         type="button"
-        class="w-full flex items-center justify-between gap-4 min-h-[44px] text-left"
-        @click="toggleItems"
+        class="row"
+        data-drawer-trigger
+        :class="{ 'drawer-open': receiptOpen }"
+        :aria-expanded="receiptOpen"
+        @click="toggleReceipt"
       >
-        <span class="text-lg font-semibold">Receipt</span>
-        <UIcon
-          name="i-lucide-chevron-down"
-          class="size-5 text-neutral-400 transition-transform"
-          :class="{ 'rotate-180': itemsExpanded }"
-        />
+        <span class="tile">
+          <UIcon name="i-lucide-receipt" class="size-5" aria-hidden="true" />
+        </span>
+        <span class="row-main">
+          <span class="row-title">Receipt</span>
+          <span class="row-sub">
+            {{ check.items.length }}
+            {{ check.items.length === 1 ? "item" : "items" }} ·
+            {{ check.fees.length }}
+            {{ check.fees.length === 1 ? "fee" : "fees" }}
+          </span>
+        </span>
+        <span class="row-chev">
+          <UIcon
+            :name="
+              receiptOpen ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'
+            "
+            class="size-5"
+            aria-hidden="true"
+          />
+        </span>
       </button>
-
-      <ul
-        v-if="itemsExpanded && receiptEntries.length > 0"
-        v-motion
-        :initial="{ opacity: 0, height: 0 }"
-        :enter="{ opacity: 1, height: 'auto', transition: { duration: 200 } }"
-        class="mt-4 flex flex-col gap-2 overflow-hidden"
-      >
-        <li
-          v-for="entry in receiptEntries"
-          :key="entry.key"
-          class="flex items-center justify-between gap-4 py-2 border-b last:border-b-0"
-        >
-          <span class="truncate">{{ entry.label }}</span>
-          <span class="font-medium whitespace-nowrap">{{
-            formatCurrency(entry.amount, check.currencySymbol)
-          }}</span>
-        </li>
-      </ul>
-    </UCard>
-
-    <UModal
-      v-model:open="paymentModalOpen"
-      :title="
-        zelleCopyState
-          ? 'Couldn\u2019t open Zelle link'
-          : 'Who are you paying for?'
-      "
-    >
-      <template #body>
-        <!-- Zelle scheme-failed fallback. Replaces the body in place
-             rather than stacking a second modal. -->
-        <div v-if="zelleCopyState" class="flex flex-col gap-3">
-          <p class="text-sm text-neutral-600 dark:text-neutral-400">
-            Copied <code class="font-mono">{{ formattedZelle }}</code>
-            to clipboard — open your banking app and paste it into Zelle's
-            "Send" field.
-          </p>
-        </div>
-        <div v-else class="flex flex-col gap-2">
-          <UCheckbox
-            v-for="breakdown in guestsWithBreakdown"
-            :key="breakdown.guest.id"
-            :model-value="selectedGuestIds.has(breakdown.guest.id)"
-            :label="breakdown.displayName"
-            :description="formatCurrency(breakdown.total, check.currencySymbol)"
-            class="min-h-[44px]"
-            @update:model-value="toggleGuestSelected(breakdown.guest.id)"
-          />
-        </div>
-      </template>
-      <template #footer>
-        <div v-if="zelleCopyState" class="flex justify-end gap-2">
-          <UButton
-            :label="handleCopied ? 'Copied!' : 'Copy again'"
-            :icon="handleCopied ? 'i-lucide-check' : 'i-lucide-copy'"
-            color="neutral"
-            variant="outline"
-            @click="copyZelleHandle"
-          />
-          <UButton
-            label="Done"
-            color="primary"
-            @click="paymentModalOpen = false"
-          />
-        </div>
-        <div v-else class="flex flex-col gap-2 w-full">
-          <UButton
-            :label="payButtonLabel"
-            icon="i-lucide-send"
-            color="primary"
-            size="lg"
-            block
-            class="min-h-[44px]"
-            :disabled="!canConfirmPay"
-            @click="onConfirmPay"
-          />
-          <UButton
-            label="Cancel"
-            color="neutral"
-            variant="ghost"
-            block
-            @click="paymentModalOpen = false"
-          />
-        </div>
-      </template>
-    </UModal>
-
-    <slot name="actions" />
-
-    <div
-      v-if="hasVenmo || hasZelle"
-      v-motion
-      :initial="{ opacity: 0, y: 12 }"
-      :enter="{ opacity: 1, y: 0, transition: { duration: 250, delay: 240 } }"
-      class="mt-4 flex flex-col gap-2"
-    >
-      <UButton
-        v-if="hasVenmo"
-        :label="`Pay @${check.venmoHandle} on Venmo`"
-        icon="i-lucide-send"
-        color="primary"
-        size="lg"
-        block
-        class="min-h-[44px]"
-        @click="onPayVenmo"
-      />
-      <UButton
-        v-if="hasZelle"
-        :label="`Pay ${formattedZelle} on Zelle`"
-        icon="i-lucide-send"
-        color="primary"
-        size="lg"
-        block
-        class="min-h-[44px]"
-        @click="onPayZelle"
-      />
+      <AppDrawer v-if="receiptOpen" label="Receipt" @close="closeDrawer">
+        <ReceiptDrawer :check="check" @done="closeDrawer" />
+      </AppDrawer>
     </div>
 
-    <div class="mt-4 flex flex-col gap-4">
-      <UCard
-        v-for="(breakdown, index) in guestsWithBreakdown"
-        :key="breakdown.guest.id"
-        v-motion
-        :initial="{ opacity: 0, y: 12 }"
-        :enter="{
-          opacity: 1,
-          y: 0,
-          transition: { duration: 250, delay: 320 + index * 60 },
-        }"
-      >
-        <button
-          type="button"
-          class="w-full flex items-center justify-between gap-4 min-h-[44px] text-left"
-          @click="onToggleGuest(breakdown.guest.id)"
-        >
-          <span class="text-lg font-semibold truncate">{{
-            breakdown.displayName
-          }}</span>
-          <div class="flex items-center gap-3 shrink-0">
-            <UBadge
-              :label="formatCurrency(breakdown.total, check.currencySymbol)"
-              color="primary"
-              variant="solid"
-              size="lg"
-              class="text-base"
-            />
-            <UIcon
-              name="i-lucide-chevron-down"
-              class="size-5 text-neutral-400 transition-transform"
-              :class="{
-                'rotate-180': uiStore.isExpanded(breakdown.guest.id),
-              }"
-            />
-          </div>
-        </button>
-
-        <div
-          v-if="uiStore.isExpanded(breakdown.guest.id)"
-          v-motion
-          :initial="{ opacity: 0, height: 0 }"
-          :enter="{
-            opacity: 1,
-            height: 'auto',
-            transition: { duration: 200 },
-          }"
-          class="mt-4 flex flex-col gap-4 overflow-hidden"
-        >
-          <div v-if="breakdown.items.length === 0" class="text-neutral-500">
-            No items
-          </div>
-
-          <ul v-else class="flex flex-col gap-2">
-            <li
-              v-for="guestItem in breakdown.items"
-              :key="guestItem.item.id"
-              class="flex items-center justify-between gap-4 py-2 border-b last:border-b-0"
-            >
-              <span class="truncate">{{
-                guestItem.item.label || "Unnamed item"
-              }}</span>
-              <span class="font-medium whitespace-nowrap">{{
-                formatCurrency(guestItem.share, check.currencySymbol)
-              }}</span>
-            </li>
-          </ul>
-
-          <div
-            class="flex items-center justify-between gap-4 pt-2 text-neutral-600"
-          >
-            <span>Tax/tip share</span>
-            <span class="font-medium">{{
-              formatCurrency(breakdown.taxTipShare, check.currencySymbol)
-            }}</span>
-          </div>
-        </div>
-      </UCard>
+    <div class="section-head">
+      <h2 class="section-title">Who owes what</h2>
+      <span class="section-meta">
+        {{ rows.length }} {{ rows.length === 1 ? "guest" : "guests" }}
+      </span>
     </div>
 
-    <slot name="footer" />
-  </div>
+    <GuestList
+      :rows="rows"
+      :currency-symbol="check.currencySymbol"
+      :active-guest-id="activeGuestId"
+      @select="toggleGuest"
+    >
+      <template #drawer="{ row }">
+        <AppDrawer
+          :key="row.guest.id"
+          label="Guest breakdown"
+          @close="closeDrawer"
+        >
+          <GuestBreakdownDrawer
+            :row="row"
+            :currency-symbol="check.currencySymbol"
+            :has-handles="hasHandles"
+            @pay="payGuest(row.guest.id)"
+            @done="closeDrawer"
+          />
+        </AppDrawer>
+      </template>
+    </GuestList>
+
+    <PaymentSheet
+      v-model="paymentOpen"
+      :check="check"
+      :preselected-guest-ids="paymentPreselected"
+    />
+  </main>
 </template>

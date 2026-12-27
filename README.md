@@ -11,18 +11,23 @@ No marketing fluff. Nothing to sell.
 - Local-first. Checks are calculated and saved in IndexedDB on the device.
 - No accounts, telemetry, or tracking.
 - Optional shared links: share a live read-only copy for friends. Links expire
-  **7 days after the last edit**; the edit token stays on the owner's device.
+  **7 days after creation or the last edit**; the edit token stays on the
+  owner's device.
 - Recipients read the live server copy. They keep only a small, non-PII
   preview in Recent checks, never a full local check.
 - Receipt scanning is server-first through Google Gemini, with on-device
-  PaddleOCR as a fallback and an explicit “Scan without uploading” option.
+  PaddleOCR as a fallback and an explicit “Scan offline” option.
 - Sharing and server scanning always require an explicit user action.
+- Privacy details: see the in-app privacy policy at `/privacy`.
 
 ## Privacy and retention
 
 - **Receipt images:** sent to our server and Google Gemini only when the user
-  chooses server scanning. Images are processed in memory and never stored in
-  Blobs, logs, or telemetry. The on-device option keeps the photo on the phone.
+  chooses server scanning. Requests set `store: false`; the Netlify AI Gateway
+  does not store prompts or outputs, and images are processed in memory and
+  never stored in Blobs, logs, or telemetry. See `server/README.md` for Gemini
+  provider-side retention limits. The on-device option keeps the photo on the
+  phone.
 - **Shared checks:** stored in Netlify Blobs. Active data expires 7 days after
   creation or the last edit. Expired/revoked records become PII-free tombstones
   and are deleted after 30 days by a daily cleanup job.
@@ -66,7 +71,8 @@ Server OCR uses either:
 - Netlify AI Gateway’s injected `GEMINI_API_KEY` /
   `GOOGLE_GEMINI_BASE_URL`.
 
-Never expose these values to the client bundle.
+Never expose these values to the client bundle. Server OCR requests set
+`store: false`; see `server/README.md` for data-retention details and limits.
 
 ### Install & offline
 

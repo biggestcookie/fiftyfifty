@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { Step } from "~/types/check";
-import { normalizeZelleHandle } from "~/utils/zelle";
+import CheckDetailsDrawer from "./check-details-drawer.vue";
+
+const props = defineProps<{
+  detailsOpen: boolean;
+}>();
+
+const emit = defineEmits<{
+  toggleDetails: [];
+  closeDetails: [];
+}>();
 
 const draft = useDraftStore();
 const flow = useSplitFlow();
 
-const guestCount = computed<number | null>({
-  get: () => draft.guestCount,
-  set: (value) => {
-    if (!draft.draft) return;
-    draft.setGuestCount(value ?? 0);
-  },
-});
-
-function updateGuestName(id: string, value: string) {
-  draft.setGuestName(id, value);
+function updateGuestName(id: string, event: Event) {
+  const target = event.target as HTMLInputElement;
+  draft.setGuestName(id, target.value);
 }
 
 function onContinue() {
@@ -30,159 +32,115 @@ function decrementGuests() {
   if (!draft.draft) return;
   draft.setGuestCount(Math.max(0, draft.guestCount - 1));
 }
-
-const venmoHandle = computed<string>({
-  get: () => draft.draft?.venmoHandle ?? "",
-  set: (value) => draft.setVenmoHandle(value),
-});
-
-const checkName = computed<string>({
-  get: () => draft.draft?.name ?? "",
-  set: (value) => draft.setName(value),
-});
-
-const zelleHandle = computed<string>({
-  get: () => draft.draft?.zelleHandle ?? "",
-  set: (value) => draft.setZelleHandle(value),
-});
-
-/**
- * Hyphen is escaped because browsers compile `<input pattern>` under the
- * `v` (unicodeSets) flag, where an unescaped `-` between two chars is
- * parsed as a range — `_-` would otherwise be an invalid range.
- */
-const venmoPattern = "[A-Za-z0-9_\\-]+";
-
-function stripVenmoInvalid(event: Event) {
-  const target = event.target as HTMLInputElement;
-  const cleaned = target.value.replace(/[^A-Za-z0-9_-]/g, "");
-  if (cleaned !== target.value) {
-    target.value = cleaned;
-    venmoHandle.value = cleaned;
-  }
-}
-
-function normalizeZelleInput(event: Event) {
-  const target = event.target as HTMLInputElement;
-  const cleaned = normalizeZelleHandle(target.value);
-  if (cleaned !== target.value) {
-    target.value = cleaned;
-    zelleHandle.value = cleaned;
-  }
-}
 </script>
 
 <template>
-  <div>
-    <UPageHeader
-      title="Choose guests"
-      description="Add the people splitting this check."
-    />
+  <div class="step-screen">
+    <main class="app-scroll">
+      <div class="flow-head">
+        <h1 class="screen-title">Who's splitting?</h1>
+        <p class="screen-sub">Add the people splitting this check.</p>
+      </div>
 
-    <UCard class="mt-6">
-      <div class="flex flex-col gap-6">
-        <UFormField label="Number of guests">
-          <div class="flex items-center gap-2 w-full">
-            <UButton
-              icon="i-lucide-minus"
-              color="neutral"
-              variant="outline"
-              :disabled="draft.guestCount === 0"
-              class="min-h-[44px] min-w-[44px] justify-center"
-              @click="decrementGuests"
-            />
-            <UInput
-              v-model="guestCount"
-              type="number"
-              inputmode="numeric"
-              :min="0"
-              placeholder="Number of guests"
-              class="w-full text-center text-lg"
-              :ui="{
-                base: 'text-center text-lg [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [appearance:textfield]',
-              }"
-            />
-            <UButton
-              icon="i-lucide-plus"
-              color="neutral"
-              variant="outline"
-              class="min-h-[44px] min-w-[44px] justify-center"
-              @click="incrementGuests"
-            />
-          </div>
-        </UFormField>
-
-        <div
-          v-if="draft.draft && draft.draft.guests.length > 0"
-          class="flex flex-col gap-4"
+      <div class="stepper">
+        <button
+          type="button"
+          class="stepper-btn"
+          aria-label="Remove a guest"
+          :disabled="draft.guestCount === 0"
+          @click="decrementGuests"
         >
-          <UFormField
+          <UIcon name="i-lucide-minus" class="size-6" aria-hidden="true" />
+        </button>
+        <div class="stepper-value">
+          <span class="stepper-count">{{ draft.guestCount }}</span>
+          <span class="stepper-label">
+            {{ draft.guestCount === 1 ? "guest" : "guests" }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="stepper-btn"
+          aria-label="Add a guest"
+          @click="incrementGuests"
+        >
+          <UIcon name="i-lucide-plus" class="size-6" aria-hidden="true" />
+        </button>
+      </div>
+
+      <template v-if="draft.draft && draft.draft.guests.length > 0">
+        <div class="section-head">
+          <h2 class="section-title">
+            Names <span class="muted" style="font-weight: 500">(optional)</span>
+          </h2>
+        </div>
+        <div class="field-list">
+          <label
             v-for="(guest, index) in draft.draft.guests"
             :key="guest.id"
-            :label="`Guest ${index + 1}`"
+            class="field-row"
           >
-            <UInput
-              :model-value="guest.name ?? ''"
+            <span class="field-label">Guest {{ index + 1 }}</span>
+            <input
+              class="input"
+              :value="guest.name ?? ''"
               :placeholder="`Guest ${String.fromCharCode(65 + index)}`"
-              class="w-full"
-              @update:model-value="updateGuestName(guest.id, $event as string)"
-            />
-          </UFormField>
-        </div>
-
-        <UFormField label="Name your check (optional)">
-          <UInput
-            v-model="checkName"
-            placeholder="Where'd you eat?"
-            type="text"
-            class="w-full"
-            autocomplete="off"
-          />
-        </UFormField>
-
-        <div class="flex flex-col gap-4 border-t border-neutral-200 pt-6 dark:border-neutral-800">
-          <p class="text-sm text-neutral-500">
-            Where should payment be sent? (Optional)
-          </p>
-
-          <UFormField
-            label="Venmo"
-          >
-            <UInput
-              v-model="venmoHandle"
-              placeholder="Username (no @)"
-              :pattern="venmoPattern"
-              type="text"
-              inputmode="text"
-              class="w-full"
               autocomplete="off"
-              @input="stripVenmoInvalid"
+              @input="updateGuestName(guest.id, $event)"
             />
-          </UFormField>
-
-          <UFormField
-            label="Zelle"
-          >
-            <UInput
-              v-model="zelleHandle"
-              placeholder="Email or phone number"
-              type="email"
-              inputmode="email"
-              class="w-full"
-              autocomplete="off"
-              @input="normalizeZelleInput"
-            />
-          </UFormField>
+          </label>
         </div>
+      </template>
 
-        <UButton
-          label="Continue"
-          size="lg"
-          block
-          :disabled="draft.guestCount === 0"
-          @click="onContinue"
-        />
+      <div class="list gap-top">
+        <button
+          type="button"
+          class="row"
+          data-drawer-trigger
+          :class="{ 'drawer-open': props.detailsOpen }"
+          :aria-expanded="props.detailsOpen"
+          @click="emit('toggleDetails')"
+        >
+          <span class="tile">
+            <UIcon name="i-lucide-wallet" class="size-5" aria-hidden="true" />
+          </span>
+          <span class="row-main">
+            <span class="row-title">Check details</span>
+            <span class="row-sub">Name &amp; payment · optional</span>
+          </span>
+          <span class="row-chev">
+            <UIcon
+              :name="
+                props.detailsOpen
+                  ? 'i-lucide-chevron-down'
+                  : 'i-lucide-chevron-right'
+              "
+              class="size-5"
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+        <AppDrawer
+          v-if="props.detailsOpen"
+          label="Check details"
+          @close="emit('closeDetails')"
+        >
+          <CheckDetailsDrawer @done="emit('closeDetails')" />
+        </AppDrawer>
       </div>
-    </UCard>
+
+      <p v-if="draft.guestCount === 0" class="helper center">
+        Add at least one guest to continue.
+      </p>
+    </main>
+
+    <ActionDock>
+      <UButton
+        class="btn btn-primary btn-block"
+        label="Continue"
+        :disabled="draft.guestCount === 0"
+        @click="onContinue"
+      />
+    </ActionDock>
   </div>
 </template>

@@ -24,12 +24,14 @@ export default defineNuxtConfig({
   app: {
     baseURL: "/",
     pageTransition: { name: "page", mode: "out-in" },
-    layoutTransition: { name: "layout", mode: "out-in" },
     head: {
       title: "Split this check with me!",
       meta: [
         { charset: "utf-8" },
-        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        {
+          name: "viewport",
+          content: "width=device-width, initial-scale=1, viewport-fit=cover",
+        },
         { name: "description", content: "FiftyFifty" },
         { property: "og:type", content: "website" },
         { property: "og:site_name", content: "FiftyFifty" },
@@ -188,8 +190,8 @@ export default defineNuxtConfig({
       short_name: "FiftyFifty",
       description:
         "Quickly split bills with friends. No accounts, no tracking, and shared links expire.",
-      theme_color: "#3faabe",
-      background_color: "#ffffff",
+      theme_color: "#5a46dd",
+      background_color: "#5a46dd",
       display: "standalone",
       orientation: "portrait",
       start_url: "/",
