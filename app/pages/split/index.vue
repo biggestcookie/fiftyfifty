@@ -68,6 +68,14 @@ function draftIsCompletable(): boolean {
 
 async function onBack() {
   detailsOpen.value = false;
+  if (currentStep.value === Step.Receipt) {
+    flow.gotoStep(Step.Items);
+    return;
+  }
+  if (currentStep.value === Step.Items) {
+    flow.gotoStep(Step.Guests);
+    return;
+  }
   if (draft.editingCheckId) {
     if (savingOnBack.value) return;
     savingOnBack.value = true;
@@ -85,11 +93,7 @@ async function onBack() {
     }
     return;
   }
-  if (currentStep.value === Step.Guests) {
-    router.push("/");
-    return;
-  }
-  flow.gotoStep(currentStep.value === Step.Receipt ? Step.Items : Step.Guests);
+  router.push("/");
 }
 </script>
 
@@ -102,7 +106,7 @@ async function onBack() {
       show-back
       @back="onBack"
     >
-      <template #trailing>
+      <template v-if="!draft.editingCheckId" #trailing>
         <button
           type="button"
           class="iconbtn"

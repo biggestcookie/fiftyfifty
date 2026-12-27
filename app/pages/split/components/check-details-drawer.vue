@@ -73,9 +73,6 @@ function onZelleInput(event: Event) {
         />
       </label>
     </div>
-    <p class="sheet-note">
-      Sharing without payment details leaves your saved handles untouched.
-    </p>
     <div class="drawer-foot">
       <button
         type="button"

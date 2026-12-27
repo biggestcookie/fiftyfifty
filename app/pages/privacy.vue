@@ -41,9 +41,9 @@ const version = useRuntimeConfig().public.appVersion;
               Shared-link previews are also stored locally for Recent checks:
               only the share ID, check name, total, item names, guest count,
               currency symbol, and created/expiry timestamps—never guest names
-              or IDs, payment handles, assignments, or the full check. Opening
-              a shared link always fetches the live copy; no shared check
-              content is cached for offline use.
+              or IDs, payment handles, assignments, or the full check. Opening a
+              shared link always fetches the live copy; no shared check content
+              is cached for offline use.
             </li>
             <li>
               <strong>Pending deletions</strong> are stored in IndexedDB if you

@@ -14,10 +14,17 @@ function toggleDontAsk() {
 
 <template>
   <AppSheet v-model="open" title="Share this check?">
-    <p class="sheet-copy">
-      Sharing uploads this check temporarily and deletes it after 7 days. Images
-      are never uploaded or stored. Continue?
-    </p>
+    <ul class="sheet-bullets">
+      <li>
+        Sharing uploads this check temporarily and deletes it after 7 days.
+      </li>
+      <li>
+        Your payment handles (Venmo, Zelle), if provided, will be uploaded as
+        well.
+      </li>
+      <li>Images are never uploaded or stored.</li>
+    </ul>
+    <p class="sheet-copy">Continue?</p>
     <div class="select-list gap-top-sm">
       <button
         type="button"

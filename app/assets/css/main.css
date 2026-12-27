@@ -2054,6 +2054,23 @@ input[type="number"]::-webkit-outer-spin-button {
   margin-top: 8px;
 }
 
+.sheet-bullets {
+  margin: 2px 0 0;
+  padding-left: 20px;
+  list-style: disc;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.sheet-bullets li + li {
+  margin-top: 8px;
+}
+
+.sheet-bullets + .sheet-copy {
+  margin-top: 12px;
+}
+
 .sheet-link {
   color: var(--accent-text);
   font-weight: 600;
